@@ -51,7 +51,7 @@ WIKIDATA_URL_ENV = "METALOG_GEOCODING_WIKIDATA_URL"
 #: back "pending". Run one instance with online lookups: the rate limit is per
 #: process, and Nominatim's policy is per application.
 PLACE_LOOKUPS_ENV = "METALOG_GEOCODING_PLACE_LOOKUPS_PER_REQUEST"
-DEFAULT_PLACE_LOOKUPS = 20
+DEFAULT_PLACE_LOOKUPS = 60
 
 
 def _optional_vocab_path(env_name: str, default: Path | None) -> Path | None:
