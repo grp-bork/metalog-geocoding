@@ -58,7 +58,7 @@ All configuration is by environment variable, read once at start-up.
 | `METALOG_GEOCODING_LOCATION_EXCEPTIONS` | none | Optional: `(latitude, longitude, geographic_location)` triples, verified by hand, accepted despite an `error` grade. Opt-in; there is no bundled file. |
 | `METALOG_GEOCODING_NOMINATIM_URL` | `https://nominatim.openstreetmap.org/search` | Search endpoint `/place-distance` falls back to. Empty string: no online lookups, names resolve from the boundary layers only. |
 | `METALOG_GEOCODING_WIKIDATA_URL` | `https://www.wikidata.org/w/api.php` | Wikidata API that `/place-distance` uses to decide which place a name means. Empty string: no Wikidata. |
-| `METALOG_GEOCODING_PLACE_LOOKUPS_PER_REQUEST` | `20` | Online requests (Wikidata and Nominatim) one `/place-distance` call may make. A new name costs up to four. Cache hits are free; names past the budget come back `pending`. |
+| `METALOG_GEOCODING_PLACE_LOOKUPS_PER_REQUEST` | `60` | Online requests (Wikidata and Nominatim) one `/place-distance` call may make, spaced 1.1 s apart, so about a minute at most. A new name costs up to four; one with qualifiers about ten. Cache hits are free; names past the budget come back `pending`. |
 | `METALOG_GEOCODING_HOST` | `0.0.0.0` | Bind address; used only by `python service/app.py` (dev entry point). |
 | `METALOG_GEOCODING_PORT` | `8007` | Port; used only by `python service/app.py`. Under gunicorn the Dockerfile binds `0.0.0.0:8007` directly. |
 
@@ -358,7 +358,7 @@ Request:
 | --- | --- | --- |
 | `name` | string | The place name as the metadata states it. |
 | `coordinates` | array of `[lat, lon]` | Up to 64 per place. An impossible one (latitude outside ±90) gets `null` distances. |
-| `country` | string, optional | ISO 3166-1 alpha-2. Narrows admin-1 units and Nominatim to that country; country and sea names are not narrowed. |
+| `country` | string, optional | ISO 3166-1 alpha-2. Narrows admin-1 units, Wikidata items and Nominatim to that country; country and sea names are not narrowed. A country before a colon in `name` takes precedence. |
 
 At most 1,000 places per request.
 
@@ -392,8 +392,11 @@ Australia` is the state. For each reading in turn:
 3. **Nominatim** alone, if Wikidata found nothing.
 
 The first reading that finds anything wins, and `interpreted_as` says which. A name joining several places (`Southern Ocean and
-Atlantic Ocean`) that resolves under no reading is resolved part by part; see
-[place-distance.md](place-distance.md).
+Atlantic Ocean`) that resolves under no reading is resolved part by part. A
+name with qualifiers (`Hart, Michigan, United States`, or the `location`
+field's `United States: Michigan, Hart`) keeps them: candidates they rule out
+are dropped, and the most specific remaining place wins. See
+[place-distance.md](place-distance.md#names-with-qualifiers).
 
 Response, one entry per place in request order:
 
@@ -401,7 +404,7 @@ Response, one entry per place in request order:
 | --- | --- | --- |
 | `name` | string | As sent. |
 | `status` | string | `resolved`; `unresolved` (nothing found under any reading); `pending` (needs a Nominatim lookup this request had no budget for: send it again); `lookup_failed` (Nominatim unreachable: send it again later). Only `resolved` carries candidates. An unresolved name is no evidence about a coordinate. |
-| `interpreted_as` | string or null | The reading that resolved; for a name resolved part by part, the readings used, separated by `; `. |
+| `interpreted_as` | string or null | The reading that resolved; for a name resolved part by part, or with qualifiers, the parts taken as the place, separated by `; `. |
 | `message` | string or null | Why a name did not resolve. |
 | `candidates` | array | Every place the name may be. Ambiguous names have several (`Georgia`: the country and the US state). |
 | `candidates[].source` | string | `natural_earth_admin0`, `natural_earth_admin1`, `natural_earth_region`, `natural_earth_marine`, `iho`, `wikidata` or `osm`. |
@@ -409,7 +412,8 @@ Response, one entry per place in request order:
 | `candidates[].label`, `kind` | string | Display name, and what it is (`country`, `state`, `sea`, OSM `category:type`). |
 | `candidates[].geometry` | string | `polygon`, `line` or `point`: what the distance is measured to. A point is a label position, so a small distance to it is weaker evidence than being inside a polygon. |
 | `candidates[].area_km2` | number or null | Geodesic area of a polygon. How much a hit is worth: inside a 20,000 km² bay is strong, inside an ocean is not. |
-| `candidates[].country_code` | string or null | Alpha-3, as `/geocode` publishes it; null for OSM places. |
+| `candidates[].country_code` | string or null | Alpha-3, as `/geocode` publishes it. For Wikidata and OSM places, the Natural Earth country the geometry lies in; null for seas and for places outside every country. |
+| `candidates[].qualifiers_matched`, `qualifiers_unchecked` | array of strings | Only for a name with qualifiers: the qualifiers the candidate was verified to lie in, and those that could not be checked. |
 | `candidates[].distances_m` | array | Geodesic metres from each coordinate to the candidate, `0` inside a polygon. |
 | `min_distance_m` | array | Per coordinate, the smallest distance over all candidates. |
 | `attribution` | string | Present when any candidate comes from OpenStreetMap. |

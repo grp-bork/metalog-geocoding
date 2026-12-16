@@ -30,23 +30,32 @@ distances.
 Every candidate is reported, not one guess: with eight fixes to test and
 fifty-seven lakes called ``Mary Lake``, the caller needs to know a match could
 be chance. ``area_km2`` says how much a hit inside the place is worth.
+
+A name with qualifiers (``Hart, Michigan, United States``, or the
+``location`` field's ``United States: Michigan, Hart``) resolves differently
+(``PlaceResolver._resolve_qualified``): every part, and every run of adjacent
+parts, may be the place, and the other parts qualify it. A candidate a
+qualifier rules out is dropped, never reported with the qualifier ignored;
+of the rest, the most specific place wins (``Uppsala, Sweden`` is the city,
+not the county or Sweden).
 """
 
 import collections
+import dataclasses
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 from pyproj import Geod
-from shapely import clip_by_rect
+from shapely import STRtree, clip_by_rect
 from shapely.geometry import Point, shape
 from shapely.ops import nearest_points
 
 from .containment import CONTAINED_IN
 from .country_aliases import canonical, normalise
 from .nominatim import LookupUnavailable, NominatimClient
-from .place_names import interpretations, parts
+from .place_names import interpretations, parts, qualified, spans
 from .wikidata import WikidataClient
 
 #: Nominatim results kept as candidates, as OSM ``category`` -> accepted
@@ -109,6 +118,18 @@ OPTIONAL_OUTLINE_LAYERS = {
     REGIONS_LAYER: ("natural_earth_region", "WIKIDATAID", "NAME_EN", "NAME", "FEATURECLA"),
     MARINE_LAYER: ("natural_earth_marine", "wikidataid", "name_en", "name", "featurecla"),
 }
+
+#: How near a candidate must come to a qualifier's polygon to lie in it, and
+#: to a hinted country. Natural Earth outlines are generalised, a place's point
+#: may sit just offshore, and a bay qualified by its country lies outside it.
+QUALIFIER_TOLERANCE_M = 25_000
+
+#: How near a Wikidata item's point must be to a hinted country or a
+#: qualifier to be ranked ahead of items elsewhere. Loose, because the point is
+#: a label position (the Ross Sea's is far from Natural Earth's Antarctica,
+#: which has no ice shelves); it only has to keep Hart, County Durham from
+#: outranking Hart, Michigan. The candidate's geometry is checked strictly later.
+WIKIDATA_POINT_SLACK_M = 500_000
 
 #: Countries whose admin-1 postal codes stand alone in sample metadata.
 POSTAL_COUNTRIES = frozenset({"USA", "CAN", "AUS"})
@@ -194,6 +215,13 @@ class Candidate:
     country_code: Optional[str] = None
     #: ISO 3166-1 alpha-2, for the caller's ``country`` hint.
     iso_a2: Optional[str] = field(default=None, repr=False)
+    #: For a name with qualifiers: those the candidate was checked against and
+    #: lies in, and those that could not be checked (no polygon, and not in the
+    #: OSM address). None for a name without qualifiers.
+    qualifiers_matched: Optional[list] = field(default=None, repr=False)
+    qualifiers_unchecked: Optional[list] = field(default=None, repr=False)
+    #: OSM's address line, to check a qualifier with no polygon against.
+    address: Optional[str] = field(default=None, repr=False)
     _area_km2: Optional[float] = field(default=None, repr=False)
     _area_done: bool = field(default=False, repr=False)
 
@@ -230,9 +258,20 @@ class Candidate:
                 best = metres
         return best
 
+    def near(self, other: "Candidate", tolerance_m: float) -> bool:
+        """Does any part come within ``tolerance_m`` of ``other``'s parts?"""
+        for mine in self.parts:
+            for theirs in other.parts:
+                if mine.intersects(theirs):
+                    return True
+                a, b = nearest_points(mine, theirs)
+                if _GEOD.inv(a.x, a.y, b.x, b.y)[2] <= tolerance_m:
+                    return True
+        return False
+
     def as_dict(self) -> dict:
         area = self.area_km2
-        return {
+        out = {
             "source": self.source,
             "id": self.id,
             "label": self.label,
@@ -241,6 +280,10 @@ class Candidate:
             "area_km2": None if area is None else round(area, 1),
             "country_code": self.country_code,
         }
+        if self.qualifiers_matched is not None:
+            out["qualifiers_matched"] = self.qualifiers_matched
+            out["qualifiers_unchecked"] = self.qualifiers_unchecked or []
+        return out
 
 
 @dataclass
@@ -362,6 +405,11 @@ class PlaceResolver:
                     best[code] = n
                     self._by_iso_a2[code] = candidate
 
+        # Which country a candidate from Wikidata or OSM lies in.
+        countries = [c for c in self._admin0.values() if c.source == "natural_earth_admin0"]
+        self._country_parts = [(c, g) for c in countries for g in c.parts]
+        self._country_tree = STRtree([g for _, g in self._country_parts])
+
         for claimed, territory in CONTAINED_IN.items():
             own = by_code.get(territory.adm1_code)
             if own is not None:
@@ -449,18 +497,23 @@ class PlaceResolver:
         return found
 
     @staticmethod
-    def _osm_candidates(reading: str, results: list) -> list[Candidate]:
+    def _osm_candidates(reading: str, results: list, matches=None, floor: bool = True) -> list[Candidate]:
         """Nominatim results that are places called ``reading``, as candidates.
 
         Kept only if at least ``MIN_RELATIVE_IMPORTANCE`` of the best kept
         result's importance: Lake Erie, not also a pond of that name in Nigeria.
+        ``matches(names)`` replaces the name check; ``floor=False`` keeps every
+        result regardless of importance.
         """
+        if matches is None:
+            def matches(names):
+                return name_matches(reading, names)
         kept = []
         for r in results:
             accepted = ACCEPTED_FEATURES.get(r.get("category"), set())
             if accepted is not None and r.get("type") not in accepted:
                 continue
-            if not r.get("geojson") or not name_matches(reading, _result_names(r)):
+            if not r.get("geojson") or not matches(_result_names(r)):
                 continue
             try:
                 geometry = shape(r["geojson"])
@@ -470,7 +523,7 @@ class PlaceResolver:
                 continue
             kept.append((r, geometry))
         importances = [r.get("importance") for r, _ in kept if r.get("importance")]
-        floor = MIN_RELATIVE_IMPORTANCE * max(importances) if importances else 0.0
+        least = MIN_RELATIVE_IMPORTANCE * max(importances) if importances and floor else 0.0
         return [
             Candidate(
                 "osm",
@@ -478,12 +531,13 @@ class PlaceResolver:
                 r.get("display_name") or r.get("name") or "",
                 f"{r.get('category')}:{r.get('type')}",
                 [geometry],
+                address=r.get("display_name") or None,
             )
             for r, geometry in kept
-            if (r.get("importance") or floor) >= floor
+            if (r.get("importance") or least) >= least
         ]
 
-    def _wikidata_candidates(self, reading, hits, country, budget) -> list[Candidate]:
+    def _wikidata_candidates(self, reading, hits, country, budget, near=()) -> list[Candidate]:
         """Wikidata items called ``reading``, most prominent first.
 
         An item counts if it has a coordinate, its label or one of its English
@@ -492,8 +546,13 @@ class PlaceResolver:
         Wikidata's search order (which puts Melbourne, Florida before Melbourne,
         Victoria); those with at least ``WIKIDATA_RIVAL_SHARE`` of the top
         item's sitelinks are kept as further candidates, up to
-        ``WIKIDATA_MAX_CANDIDATES``.
+        ``WIKIDATA_MAX_CANDIDATES``. Items whose point lies within
+        ``WIKIDATA_POINT_SLACK_M`` of the hinted ``country`` and of every
+        candidate in ``near`` (a qualifier's polygon) rank ahead of the rest,
+        and rivals are kept only from the same group.
         """
+        hinted = self._by_iso_a2.get((country or "").upper())
+        near = list(near) + ([hinted] if hinted is not None else [])
         matching = []
         for hit in hits:
             if not hit.get("coord"):
@@ -501,13 +560,20 @@ class PlaceResolver:
             if RE_NOT_A_PLACE.search(hit.get("description") or ""):
                 continue
             names = [hit.get("label") or "", hit.get("match") or ""] + list(hit.get("aliases") or [])
-            if name_matches(reading, names):
-                matching.append(hit)
+            if not name_matches(reading, names):
+                continue
+            point = Candidate("point", "", "", "", [Point(hit["coord"][1], hit["coord"][0])])
+            nearby = all(point.near(q, WIKIDATA_POINT_SLACK_M) for q in near)
+            matching.append((nearby, hit))
         if not matching:
             return []
-        matching.sort(key=lambda h: -(h.get("sitelinks") or 0))
-        top = matching[0].get("sitelinks") or 0
-        kept = [h for h in matching if (h.get("sitelinks") or 0) >= WIKIDATA_RIVAL_SHARE * top]
+        matching.sort(key=lambda m: (not m[0], -(m[1].get("sitelinks") or 0)))
+        group, first = matching[0]
+        top = first.get("sitelinks") or 0
+        kept = [
+            h for nearby, h in matching
+            if nearby == group and (h.get("sitelinks") or 0) >= WIKIDATA_RIVAL_SHARE * top
+        ]
         out = []
         for hit in kept[:WIKIDATA_MAX_CANDIDATES]:
             candidate = self._wikidata_geometry(reading, hit, country, budget)
@@ -590,7 +656,39 @@ class PlaceResolver:
             budget.remaining -= cost
         return fetch()
 
+    def _country_named(self, name: str) -> Optional[Candidate]:
+        """The Natural Earth country (or listed territory) ``name`` names."""
+        found = self._admin0.get(canonical(name))
+        if found is None and RE_ISO_A2.match(name):
+            found = self._by_iso_a2.get(name)
+        return found
+
+    def _in_country(self, candidate: Candidate, country: Optional[str]) -> bool:
+        """Does ``candidate`` lie in the hinted country (or is there no hint)?"""
+        hinted = self._by_iso_a2.get((country or "").upper())
+        return hinted is None or candidate.near(hinted, QUALIFIER_TOLERANCE_M)
+
+    def _fill_country(self, candidate: Candidate) -> Candidate:
+        """``candidate`` with the country its geometry lies in, where it had none."""
+        if candidate.country_code is not None or candidate.source == "iho" or not candidate.parts:
+            return candidate
+        point = candidate.parts[0].representative_point()
+        for i in self._country_tree.query(point, predicate="intersects"):
+            country, _ = self._country_parts[i]
+            return dataclasses.replace(candidate, country_code=country.country_code, iso_a2=country.iso_a2)
+        return candidate
+
     def resolve(self, name: str, country: Optional[str] = None, budget: Optional[LookupBudget] = None) -> Resolution:
+        """Candidates for ``name``; see the module docstring.
+
+        ``country_code`` is filled in for candidates from Wikidata and OSM
+        from the country their geometry lies in.
+        """
+        res = self._resolve(name, country, budget)
+        res.candidates = [self._fill_country(c) for c in res.candidates]
+        return res
+
+    def _resolve(self, name: str, country: Optional[str] = None, budget: Optional[LookupBudget] = None) -> Resolution:
         """Candidates for ``name`` from the first reading that finds any.
 
         For each reading: the local layers, then Wikidata (which place), then
@@ -606,6 +704,17 @@ class PlaceResolver:
         readings = interpretations(name)
         if not readings:
             return Resolution(name, STATUS_UNRESOLVED, message="empty place name")
+        split = qualified(name)
+        if split is not None:
+            try:
+                return self._resolve_qualified(name, *split, country, budget)
+            except _OutOfBudget:
+                return Resolution(
+                    name, STATUS_PENDING,
+                    message="needs an online lookup and this request's budget is spent; ask again",
+                )
+            except LookupUnavailable as exc:
+                return Resolution(name, STATUS_LOOKUP_FAILED, message=str(exc))
         countrycodes = (country or "").lower()
         tried = list(readings)
         try:
@@ -650,6 +759,7 @@ class PlaceResolver:
                     self.wikidata.cached(reading), budget, 2,
                 )
                 chosen = self._wikidata_candidates(reading, hits, country, budget)
+                chosen = [c for c in chosen if self._in_country(c, country)]
                 if chosen:
                     return reading, chosen
             if self.nominatim is not None:
@@ -661,6 +771,172 @@ class PlaceResolver:
                 if found:
                     return reading, found
         return None
+
+
+    def _resolve_qualified(self, name, prefix, pieces, country, budget) -> Resolution:
+        """Resolve a name with qualifiers (``place_names.qualified``).
+
+        1. The text before a colon, if it names a country, constrains every
+           candidate; otherwise it is one more part.
+        2. Candidates come from Nominatim, asked for the whole name (it reads
+           ``Hart, Michigan, United States`` as Hart within Michigan), with each
+           result matched to the run of parts it is named by; from the local
+           layers for every run of parts; and, for a single part that found
+           nothing so far, from Wikidata and Nominatim asked for that part.
+        3. Each candidate is checked against the parts it is not named by: a
+           part that is a local polygon (country, admin-1 unit, sea) must lie
+           within ``QUALIFIER_TOLERANCE_M`` of it, else the candidate is dropped;
+           a part that is not is matched against the OSM address if there is
+           one, else left unchecked.
+        4. Of the candidates that remain, those matching most qualifiers are
+           kept, and of those the most specific: a candidate is dropped when a
+           smaller one lies in or near it (the city in its county, the state in
+           its country). Points and lines count as smallest.
+        """
+        hint = (country or "").upper() or None
+        fixed = self._country_named(prefix) if prefix else None
+        if prefix and fixed is None:
+            pieces = [prefix] + [p for p in pieces if p != prefix]
+        if fixed is not None:
+            hint = fixed.iso_a2 or hint
+        elif hint is None:
+            named = {c.iso_a2 for c in (self._country_named(p) for p in pieces) if c is not None}
+            if len(named) == 1:
+                hint = named.pop()
+        if not pieces:
+            if fixed is None:
+                return Resolution(name, STATUS_UNRESOLVED, message="empty place name")
+            return Resolution(name, STATUS_RESOLVED, fixed.label, [fixed])
+        countrycodes = (hint or "").lower()
+
+        # Each part as a qualifier: its local polygons, if any.
+        as_qualifier = {}
+        for i, piece in enumerate(pieces):
+            country_piece = self._country_named(piece)
+            as_qualifier[i] = [country_piece] if country_piece else self._local(piece, hint)
+
+        found: list[tuple[str, list[int], Candidate]] = []
+        runs = spans(pieces)
+
+        def matching_run(names):
+            for text, indices in runs:
+                if name_matches(text, names):
+                    return text, indices
+            return None
+
+        def add(text, indices, candidates):
+            for candidate in candidates:
+                found.append((text, indices, candidate))
+
+        if self.nominatim is not None:
+            query = ", ".join(pieces + ([fixed.label] if fixed is not None else []))
+            results = self._online(
+                lambda: self.nominatim.search(query, countrycodes),
+                self.nominatim.cached(query, countrycodes), budget, 1,
+            )
+            for candidate in self._osm_candidates(query, results, lambda names: matching_run(names) is not None, floor=False):
+                # Matched again for the run: _osm_candidates keeps no names.
+                result = next(r for r in results if f"{r.get('osm_type')}/{r.get('osm_id')}" == candidate.id)
+                add(*matching_run(_result_names(result)), [candidate])
+
+        for text, indices in runs:
+            for reading in interpretations(text):
+                local = self._local(reading, hint)
+                if local:
+                    add(text, indices, local)
+                    break
+
+        def check(candidate, indices):
+            """``(matched, unchecked)`` part indices, or None if one rules it out."""
+            matched, unchecked = [], []
+            others = [i for i in range(len(pieces)) if i not in indices]
+            if fixed is not None and not candidate.near(fixed, QUALIFIER_TOLERANCE_M):
+                return None
+            for i in others:
+                polygons = as_qualifier[i]
+                if polygons:
+                    if not any(candidate.near(q, QUALIFIER_TOLERANCE_M) for q in polygons):
+                        return None
+                    matched.append(i)
+                elif candidate.address and _words(pieces[i]) - GENERIC_WORDS <= _words(candidate.address):
+                    matched.append(i)
+                else:
+                    unchecked.append(i)
+            return matched, unchecked
+
+        def survivors():
+            out = []
+            for text, indices, candidate in found:
+                verdict = check(candidate, indices)
+                if verdict is not None:
+                    out.append((text, indices, candidate, *verdict))
+            return out
+
+        # Online lookups for single parts that nothing has been found for.
+        named_runs = {tuple(indices) for _, indices, *_ in survivors()}
+        for text, indices in runs:
+            if len(indices) != 1 or tuple(indices) in named_runs or as_qualifier[indices[0]]:
+                continue
+            for reading in interpretations(text):
+                batch = []
+                if self.wikidata is not None:
+                    hits = self._online(
+                        lambda: self.wikidata.search(reading),
+                        self.wikidata.cached(reading), budget, 2,
+                    )
+                    # A qualifier with one polygon; one with several (Georgia)
+                    # cannot say where to look.
+                    near = [qs[0] for i, qs in as_qualifier.items() if len(qs) == 1 and i not in indices]
+                    batch = self._wikidata_candidates(reading, hits, hint, budget, near)
+                if not any(check(c, indices) is not None for c in batch) and self.nominatim is not None:
+                    results = self._online(
+                        lambda: self.nominatim.search(reading, countrycodes),
+                        self.nominatim.cached(reading, countrycodes), budget, 1,
+                    )
+                    batch = self._osm_candidates(reading, results)
+                kept = [c for c in batch if check(c, indices) is not None]
+                if kept:
+                    add(text, indices, kept)
+                    break
+
+        alive = survivors()
+        if not alive:
+            readings = [text for text, _ in runs]
+            within = f" within {fixed.label}" if fixed is not None else ""
+            return Resolution(
+                name, STATUS_UNRESOLVED,
+                message=f"no place found{within} that its qualifiers allow; tried {', '.join(readings)}",
+            )
+        best = max(len(matched) for *_, matched, _ in alive)
+        alive = [a for a in alive if len(a[3]) == best]
+
+        def size(candidate):
+            return candidate.area_km2 or 0.0
+
+        kept, seen = [], set()
+        for entry in alive:
+            candidate = entry[2]
+            if (candidate.source, candidate.id) in seen:
+                continue
+            smaller = any(
+                size(other[2]) < size(candidate) and other[2].near(candidate, QUALIFIER_TOLERANCE_M)
+                for other in alive if other[2] is not candidate
+            )
+            if not smaller:
+                seen.add((candidate.source, candidate.id))
+                kept.append(entry)
+
+        fixed_label = [fixed.label] if fixed is not None else []
+        candidates = [
+            dataclasses.replace(
+                candidate,
+                qualifiers_matched=[pieces[i] for i in matched] + fixed_label,
+                qualifiers_unchecked=[pieces[i] for i in unchecked],
+            )
+            for _, _, candidate, matched, unchecked in kept
+        ]
+        used = "; ".join(dict.fromkeys(text for text, *_ in kept))
+        return Resolution(name, STATUS_RESOLVED, used, candidates)
 
 
 class _OutOfBudget(Exception):

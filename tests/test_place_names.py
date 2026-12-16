@@ -1,6 +1,12 @@
 """Readings of free-text place names; standard library only."""
 
-from metalog_geocoding.place_names import clean, interpretations, parts
+from metalog_geocoding.place_names import (
+    clean,
+    interpretations,
+    parts,
+    qualified,
+    spans,
+)
 
 
 def test_the_literal_name_comes_first():
@@ -33,8 +39,33 @@ def test_a_parenthetical_is_dropped_after_the_literal():
     ]
 
 
-def test_x_comma_y_tries_the_pair_then_x():
-    assert interpretations("Ningbo, China") == ["Ningbo, China", "Ningbo"]
+def test_x_comma_y_never_drops_y():
+    """``Hart`` alone would be Hart in County Durham; ``qualified()`` keeps Michigan."""
+    assert interpretations("Ningbo, China") == ["Ningbo, China"]
+
+
+def test_a_comma_name_has_qualifiers():
+    assert qualified("Hart, Michigan, United States") == (None, ["Hart", "Michigan", "United States"])
+    assert qualified("Spain") is None
+
+
+def test_the_location_fields_country_comes_before_the_colon():
+    assert qualified("United States: Michigan, Hart") == ("United States", ["Michigan", "Hart"])
+    assert qualified("United States: California") == ("United States", ["California"])
+    assert qualified("Sweden:") == ("Sweden", [])
+
+
+def test_runs_of_parts_are_tried_longest_first():
+    """A comma may be part of a name (``Washington, D.C.``)."""
+    assert spans(["Washington", "D.C.", "United States"]) == [
+        ("Washington, D.C., United States", [0, 1, 2]),
+        ("Washington, D.C.", [0, 1]),
+        ("D.C., United States", [1, 2]),
+        ("Washington", [0]),
+        ("D.C.", [1]),
+        ("United States", [2]),
+    ]
+    assert len(spans(list("abcdefgh"))) == 1 + 6 + 7 + 8
 
 
 def test_apostrophes_and_whitespace_are_normalised():

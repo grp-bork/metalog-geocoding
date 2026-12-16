@@ -358,3 +358,101 @@ def test_a_natural_earth_marine_area_gives_a_wikidata_item_its_outline(geocoder,
     assert disko.geometry_type == "polygon"
     assert disko.distance_m(69.0, -52.0) == 0
     assert disko.distance_m(-52.0, 69.0) > 5_000_000
+
+
+def _point(name, lat, lon, osm_id, display, category="place", kind="town"):
+    return {
+        "osm_type": "node", "osm_id": osm_id, "category": category, "type": kind,
+        "name": name, "display_name": display, "namedetails": {"name": name},
+        "geojson": {"type": "Point", "coordinates": [lon, lat]},
+    }
+
+
+HART_MI = _point("Hart", 43.698, -86.364, 10, "Hart, Oceana County, Michigan, United States")
+HART_UK = _hit("Q5575253", "Hart", "village in County Durham, UK", [54.71, -1.29], 11)
+HART_MI_WD = _hit("Q2", "Hart", "city in Michigan", [43.698, -86.364], 5)
+
+
+def _online(geocoder, vocabulary, tmp_path, searches=(), wikidata=()):
+    cache = PlaceCache(tmp_path / "p.sqlite")
+    for (query, countrycodes), results in dict(searches).items():
+        cache.put(query, countrycodes, results)
+    for query, hits in dict(wikidata).items():
+        _wikidata(cache, query, hits)
+    return PlaceResolver(
+        geocoder, vocabulary,
+        NominatimClient(cache, session=NoNetwork(), min_interval_s=0),
+        WikidataClient(cache, session=NoNetwork(), min_interval_s=0),
+    )
+
+
+def test_a_qualified_name_keeps_its_qualifiers(geocoder, vocabulary, tmp_path):
+    resolver = _online(geocoder, vocabulary, tmp_path, searches={
+        ("Hart, Michigan, United States", "us"): [HART_MI],
+    })
+    res = resolver.resolve("Hart, Michigan, United States")
+    assert res.status == STATUS_RESOLVED and res.interpreted_as == "Hart"
+    (hart,) = res.candidates
+    assert hart.id == "node/10" and hart.country_code == "USA"
+    assert hart.as_dict()["qualifiers_matched"] == ["Michigan", "United States"]
+
+
+def test_the_location_fields_format_resolves(geocoder, vocabulary, tmp_path):
+    resolver = _online(geocoder, vocabulary, tmp_path, searches={
+        ("Michigan, Hart, United States", "us"): [HART_MI],
+    })
+    (hart,) = resolver.resolve("United States: Michigan, Hart").candidates
+    assert hart.id == "node/10"
+
+
+def test_a_state_after_the_colon_is_the_state(geocoder, vocabulary):
+    local_only = PlaceResolver(geocoder, vocabulary, None)
+    (california,) = local_only.resolve("United States: California").candidates
+    assert california.label == "California, United States"
+
+
+def test_a_qualifier_rules_out_a_more_prominent_namesake(geocoder, vocabulary, tmp_path):
+    """Wikidata ranks the Durham village first; Michigan rules it out."""
+    resolver = _online(geocoder, vocabulary, tmp_path, searches={
+        ("Hart, Michigan, United States", "us"): [],
+        ("Hart", "us"): [],
+    }, wikidata={"Hart": [HART_UK, HART_MI_WD]})
+    (hart,) = resolver.resolve("Hart, Michigan, United States").candidates
+    assert hart.id == "Q2"
+
+
+def test_a_namesake_elsewhere_falls_back_to_the_qualifier_not_the_namesake(geocoder, vocabulary, tmp_path):
+    """``Bathesda`` is an OSM alt_name of a village in Lesotho."""
+    lesotho = _point("Maphutseng", -30.2, 27.5, 11, "Maphutseng, Lesotho", kind="village")
+    lesotho["namedetails"]["alt_name"] = "Bathesda"
+    resolver = _online(geocoder, vocabulary, tmp_path, searches={
+        ("Bathesda, Maryland, United States", "us"): [],
+        ("Bathesda", "us"): [lesotho],
+    }, wikidata={"Bathesda": []})
+    res = resolver.resolve("Bathesda, Maryland, United States")
+    assert res.interpreted_as == "Maryland"
+    (maryland,) = res.candidates
+    assert maryland.as_dict()["qualifiers_unchecked"] == ["Bathesda"]
+
+
+def test_nothing_the_qualifiers_allow_is_unresolved(geocoder, vocabulary, tmp_path):
+    resolver = _online(geocoder, vocabulary, tmp_path, searches={
+        ("Hart, Sweden", "se"): [HART_MI],
+        ("Hart", "se"): [],
+    }, wikidata={"Hart": [HART_UK]})
+    res = resolver.resolve("Sweden: Hart")
+    assert res.status == STATUS_UNRESOLVED and res.candidates == []
+
+
+def test_the_most_specific_place_wins(geocoder, vocabulary, tmp_path):
+    """The city, not the county of the same name nor the country."""
+    city = _point("Uppsala", 59.858, 17.639, 12, "Uppsala, Uppsala kommun, Uppsala län, Sverige", kind="city")
+    resolver = _online(geocoder, vocabulary, tmp_path, searches={("Uppsala, Sweden", "se"): [city]})
+    (uppsala,) = resolver.resolve("Uppsala, Sweden").candidates
+    assert uppsala.id == "node/12"
+
+
+def test_a_country_hint_narrows_wikidata(geocoder, vocabulary, tmp_path):
+    resolver = _wikidata_only(geocoder, vocabulary, tmp_path, "Hart", [HART_UK, HART_MI_WD])
+    assert [c.id for c in resolver.resolve("Hart").candidates] == ["Q5575253"]
+    assert [c.id for c in resolver.resolve("Hart", country="US").candidates] == ["Q2"]

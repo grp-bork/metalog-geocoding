@@ -16,6 +16,14 @@ versions are not comparable there.
   Polynya`), upwellings as their current, region adjectives (`North American`),
   more leading qualifiers (`Maritime Antarctica`), `Mts.`, and names joining several
   places (`Southern Ocean and Atlantic Ocean`), resolved part by part.
+- `/place-distance` keeps the qualifiers of a name: `Hart, Michigan, United States`
+  is no longer Hart in County Durham, and `United States: Michigan, Hart` (the
+  `location` field's format) resolves. A candidate a qualifier rules out is dropped,
+  the most specific remaining place wins (`Uppsala, Sweden` is the city, not the
+  county), and each candidate lists the qualifiers it matched and those left
+  unchecked. The `country` hint now also narrows Wikidata items, and Wikidata and
+  OSM candidates carry a `country_code`.
+- The default online lookup budget of one `/place-distance` call is 60 requests (was 20).
 
 ## 0.2.0 (2026-10-28)
 

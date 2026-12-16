@@ -42,11 +42,44 @@ in order:
    continental shelf, (hydrothermal) vent field(s), (large marine)
    ecosystem(s). An upwelling is read as its current (`Humboldt Upwelling
    System` → `Humboldt Current`), since bare `Humboldt` is a county in
-   California;
-8. for `X, Y`, X alone, after the pair itself.
+   California.
 
 The first reading that finds anything wins, and the response says which one
 in `interpreted_as`. A substitution is never silent.
+
+### Names with qualifiers
+
+A name with commas (`Hart, Michigan, United States`) or in the `location`
+field's own format (`United States: Michigan, Hart`) is not looked up reading
+by reading. Its qualifiers are never dropped. Dropping them is how `Hart,
+Michigan` used to become Hart in County Durham, 5,900 km away.
+
+- **The country before a colon is fixed**: every candidate must lie in it.
+  The rest comes in no fixed order, and a comma may be part of a name
+  (`Washington, D.C.`), so every part, and every run of up to three
+  adjacent parts, is tried as the place, with the other parts as its
+  qualifiers. Text before a colon that is not a country is one more part.
+- **Candidates** come from Nominatim asked for the whole name (it reads
+  `Hart, Michigan, United States` as Hart within Michigan), each result
+  matched to the part it is named by; from the local layers for every part;
+  and, for a part nothing was found for yet, from Wikidata and Nominatim asked
+  for that part alone. A country among the parts narrows the Nominatim search
+  and ranks Wikidata items in it first.
+- **Each candidate is checked against its qualifiers.** A qualifier that is a
+  local polygon (country, admin-1 unit or postal code, IHO sea) must lie
+  within 25 km of the candidate, or the candidate is dropped. Any other
+  qualifier is looked for in the OSM address, and is otherwise left
+  unchecked. The response lists both per candidate (`qualifiers_matched`,
+  `qualifiers_unchecked`).
+- **The most specific place wins.** Of the candidates left, those matching
+  the most qualifiers are kept. Of those, a candidate is dropped when a smaller
+  one lies in or near it. So `Uppsala, Sweden` is the city, not the
+  7,000 km² county or Sweden, and `Hart, Michigan` is not Michigan.
+- **Nothing allowed is `unresolved`.** If no candidate passes, the name does
+  not resolve. A misspelt place falls back to its qualifier, never to a
+  namesake elsewhere: `Bathesda, Maryland, United States` is Maryland, with
+  `Bathesda` unchecked, and not the Lesotho village with an OSM `alt_name`
+  of that spelling.
 
 A name that joins several places (`Southern Ocean and Atlantic Ocean`,
 `Ganges-Brahmaputra-Meghna Delta`, `Snake/Columbia`) and resolves under no
@@ -141,8 +174,8 @@ Wikidata and Nominatim are queried live, by the service, never by the caller:
   and then reported as `lookup_failed`. It is never cached, and never reads
   as "nothing found".
 - **Budget.** One request may make at most
-  `$METALOG_GEOCODING_PLACE_LOOKUPS_PER_REQUEST` online requests (default 20;
-  a new name costs up to four). Names past it come back `pending`, so a large
+  `$METALOG_GEOCODING_PLACE_LOOKUPS_PER_REQUEST` online requests (default 60;
+  a new name costs up to four, one with qualifiers about ten). Names past it come back `pending`, so a large
   first batch cannot hold a worker for minutes. Send them again.
 - **Licences.** Wikidata is CC0. OpenStreetMap is ODbL; the service keeps
   outlines in its cache and returns only distances, with an attribution string
@@ -165,7 +198,10 @@ Wikidata and Nominatim are queried live, by the service, never by the caller:
   fixes out.
 - **`interpreted_as`** differing from `name` means a broader place was used:
   `Southern Norway` is measured against all of Norway, `Northern Baffin Bay`
-  against all of Baffin Bay.
+  against all of Baffin Bay. For a name with qualifiers it is the part
+  taken as the place, and `qualifiers_unchecked` lists the parts not
+  verified: `Bathesda, Maryland` measured against Maryland says nothing
+  about Bethesda.
 
 ## How well it works
 

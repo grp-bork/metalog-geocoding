@@ -16,6 +16,7 @@ Standard library only (see ``metalog_geocoding/__init__.py``).
 
 import re
 import unicodedata
+from typing import Optional
 
 #: Apostrophe look-alikes that sample metadata uses for ``'`` (``Loki´s``).
 APOSTROPHES = str.maketrans({"´": "'", "’": "'", "‘": "'", "`": "'", "ʼ": "'"})
@@ -140,6 +141,14 @@ RE_DESCRIPTOR = re.compile(
 #: capitalised words (``hyphen_splits``).
 RE_SEPARATOR = re.compile(r"\s+and\s+|\s*/\s*")
 
+#: The ``location`` field's ``Country: rest``. The country is short and has
+#: no comma; a colon later in the name is not this.
+RE_COUNTRY_PREFIX = re.compile(r"^([^:,]{2,60}?)\s*:\s*(.*)$")
+
+#: Longest run of adjacent comma-separated parts read as one name
+#: (``Washington, D.C.``), besides the whole name.
+MAX_SPAN_PARTS = 3
+
 #: A hyphen between two capitalised words of three letters or more:
 #: ``Saigon-Dong Nai``, but not ``Banyuls-sur-Mer``, ``Time-series`` or ``I-8``.
 #: Words that begin a hyphenated name rather than end a place (``Saint-Malo``).
@@ -177,12 +186,12 @@ def interpretations(name: str) -> list[str]:
        Archipelago`` is not every archipelago);
     7. without trailing descriptors, one at a time (``Amundsen Sea Polynya``
        -> ``Amundsen Sea``), reading an upwelling as its current
-       (``Humboldt Upwelling System`` -> ``Humboldt Current``);
-    8. for ``X, Y``, X alone (``Ningbo, China`` -> ``Ningbo``), after the pair
-       itself, which a gazetteer reads as X within Y.
+       (``Humboldt Upwelling System`` -> ``Humboldt Current``).
 
     A name that joins several places (``Southern Ocean and Atlantic Ocean``)
     is split by ``parts()``, which the caller tries when no reading resolves.
+    A name with qualifiers (``Hart, Michigan, United States``) is split by
+    ``qualified()``; its qualifiers are never simply dropped.
     """
     out: list[str] = []
 
@@ -243,9 +252,52 @@ def interpretations(name: str) -> list[str]:
                 break
             shorter = RE_DESCRIPTOR.sub("", reading)
 
-    if "," in bare:
-        add(bare.split(",", 1)[0])
+    return out
 
+
+def qualified(name: str) -> Optional[tuple[Optional[str], list[str]]]:
+    """``(country, parts)`` for a name with qualifiers, or None.
+
+    Two shapes, both common in sample metadata:
+
+    * the ``location`` field's ``Country: rest`` -> ``("Country", parts of
+      rest)``. Only the country's position is fixed; the rest comes in any
+      order (``Michigan, Hart`` or ``Hart, Michigan``);
+    * ``Hart, Michigan, United States`` -> ``(None, ["Hart", "Michigan",
+      "United States"])``.
+
+    The parts are split at commas, but a comma may also be part of a name
+    (``Washington, D.C.``), so which part, or run of adjacent parts, is the
+    place and which qualify it is the caller's to find out (``spans()``).
+    Whether the text before the colon is a country is also the caller's.
+    """
+    text = clean(name)
+    country = None
+    match = RE_COUNTRY_PREFIX.match(text)
+    if match:
+        country, text = clean(match.group(1)), match.group(2)
+    pieces = [clean(p) for p in text.split(",")]
+    pieces = list(dict.fromkeys(p for p in pieces if p))
+    if country is None and len(pieces) < 2:
+        return None
+    return country, pieces
+
+
+def spans(pieces: list[str]) -> list[tuple[str, list[int]]]:
+    """Runs of adjacent parts that may be the place, longest first.
+
+    Each is ``(text, indices)``: the parts joined with ``", "``, and which
+    parts they are; every other part qualifies it. Runs are at most
+    ``MAX_SPAN_PARTS`` long, plus the whole name.
+    """
+    n = len(pieces)
+    out = []
+    for length in range(n, 0, -1):
+        if length != n and length > MAX_SPAN_PARTS:
+            continue
+        for start in range(n - length + 1):
+            indices = list(range(start, start + length))
+            out.append((", ".join(pieces[i] for i in indices), indices))
     return out
 
 
