@@ -72,37 +72,41 @@ vocabulary, uncomment the example volume and variables in the compose file.
 
 ## The browser form
 
-`GET /` (e.g. `http://localhost:8007/`) serves a page for pasting coordinates
-and seeing where they land: a Leaflet map, the raw geocode, the verdict, and
-the `location_hierarchy` rows the coordinate would contribute. It is static
-HTML in `service/static/` that calls `/geocode`, `/check` and `/place-distance` like any other
-client, and takes its field vocabularies from `GET /options`.
+`GET /` (e.g. `http://localhost:8007/`) serves a page for trying the API by
+hand: static HTML in `service/static/`, a client of the API like any other,
+with its field vocabularies from `GET /options`. It has one tab per endpoint
+(`/geocode`, `/check`, `/place-distance`; the URL fragment, e.g.
+`#place-distance`, selects one). Each tab has exactly that endpoint's request
+fields, under their API names. It shows the response's fields under their
+JSON names, and the exact request and response under **Request and
+response**. A Leaflet map shows the coordinates sent.
 
-The paste box takes:
+The coordinate box is shared by all tabs:
 
 - One coordinate per line, separated by tab, comma or spaces. The `Order`
   selector switches between `lat, lon` and `lon, lat`; a swapped pair is a
   common mistake, and the out-of-range error message suggests it.
-- Optional text after the two numbers, used as that row's
-  `geographic_location`; the form field applies to rows without one.
+- Optional text after the two numbers: that row's own `geographic_location`
+  under `/check` (one sample per row), or its `name` under `/place-distance`
+  (one place per distinct name, holding its rows' coordinates). The tab's
+  field applies to rows without one. `/geocode` takes a single
+  `geographic_location` per request and ignores row text.
 - `#` comments. Clicking the map appends a coordinate.
 
-`Lookup` picks the layer: `land + sea` runs both side by side; `auto`
-classifies `geographic_location` the way `/check` does.
-
-**Test repairs** also lists, for each row with a `geographic_location`, the
-coordinate's swapped and sign-flipped versions (up to eight) and how far each
-is from the place the name refers to (`POST /place-distance`). A version inside
-a polygon is green, one within 25 km of a point or line amber, and each is a
-small marker on the map. A note names the version when exactly one lands
-inside, but the page decides nothing. Place outlines are not drawn, since the
-API returns distances only. A name new to the service may come back
-`pending` while it is looked up; the page asks again for about half a minute.
+On the `/place-distance` tab, **Add repairs** is the page's own logic, not
+the service's. For each row it also sends the coordinate's swapped and
+sign-flipped versions (up to eight) as further coordinates of its place, and
+shows how far each is from the place named. A version inside a polygon is
+green, one within 25 km of a point or line amber, and each is a small marker
+on the map. A note names the version when exactly one lands inside, but the
+page decides nothing. Place outlines are not drawn, since the API returns
+distances only. A name new to the service may come back `pending` while it
+is looked up; the page asks again for about half a minute.
 
 Two caveats:
 
 - **Lookups from the form are written to the result caches** like any other,
-  and a new place name under Test repairs is looked up online (Wikidata,
+  and a new place name on the `/place-distance` tab is looked up online (Wikidata,
   Nominatim) and cached.
   Point `METALOG_GEOCODING_CACHE_DIR` away from a version-controlled `cache/`
   if that matters.

@@ -24,6 +24,9 @@ versions are not comparable there.
   unchecked. The `country` hint now also narrows Wikidata items, and Wikidata and
   OSM candidates carry a `country_code`.
 - The default online lookup budget of one `/place-distance` call is 60 requests (was 20).
+- The browser form has one tab per endpoint, each with that endpoint's request fields and its
+  response under the JSON field names, plus the raw request and response. Test repairs is
+  now **Add repairs** on the `/place-distance` tab.
 
 ## 0.2.0 (2026-10-28)
 

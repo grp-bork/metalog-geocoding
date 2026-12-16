@@ -482,8 +482,11 @@ curl -s http://localhost:8007/options
 ### `GET /`
 
 The browser form (static HTML and JavaScript under `service/static/`). Returns
-`text/html`. It is a client of this same API (`/geocode`, `/check`, `/place-distance`, `/options`)
-and holds no logic of its own. Static assets are served under `/static/`.
+`text/html`. It is a client of this same API, with one tab per endpoint (`/geocode`, `/check`,
+`/place-distance`), each sending that endpoint's request fields, and vocabularies from
+`/options`. Its only logic of its own is parsing pasted coordinates and, optionally, adding
+the swapped and sign-flipped versions of each to a `/place-distance` request. Static assets
+are served under `/static/`. See [service/README.md](../service/README.md#the-browser-form).
 
 ## Errors and status codes
 

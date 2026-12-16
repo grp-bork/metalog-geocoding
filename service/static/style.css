@@ -153,3 +153,18 @@ pre {
 .leaflet-popup-content dl { display: grid; grid-template-columns: auto 1fr; gap: 0 0.6rem; margin: 0.3rem 0 0; }
 .leaflet-popup-content dt { color: var(--muted); }
 .leaflet-popup-content dd { margin: 0; }
+
+[hidden] { display: none !important; }
+
+.tabs { display: flex; gap: 0.3rem; margin-top: 1rem; }
+.tabs button {
+  flex: 1;
+  margin: 0;
+  padding: 0.4rem 0.15rem;
+  font-weight: 400;
+  color: var(--ink);
+  background: #eef1f3;
+  border: 1px solid var(--line);
+}
+.tabs button[aria-selected="true"] { color: #fff; background: var(--land); border-color: var(--land); }
+.tabs code { font-size: 0.8em; white-space: nowrap; }
