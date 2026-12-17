@@ -311,6 +311,14 @@ def test_bouvet_island_is_a_territory_of_norway(checker):
     assert check(checker, 60.0, 10.0, "Bouvet Island").code == CODE_DIFFERENT_LOCATION
 
 
+def test_the_claim_distance_reaches_across_the_antimeridian(checker):
+    """Scott Island (-179.91) is ~600 km from the Antarctic coast at 170 E;
+    searched in the lon/lat plane alone it measured 1,722 km to the Ross Ice
+    Shelf."""
+    metres = checker.claims.distance_m("Antarctica", -67.378, -179.911)
+    assert 500_000 < metres < 650_000
+
+
 def test_the_two_indian_ocean_territories_are_told_apart(checker):
     """One Natural Earth unit covers both islands, ~1,000 km apart."""
     assert check(checker, -12.18, 96.83, "Christmas Island").code == CODE_CLAIM_TOO_FAR

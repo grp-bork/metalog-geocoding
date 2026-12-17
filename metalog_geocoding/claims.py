@@ -110,14 +110,22 @@ class ClaimChecker:
             return None
 
         point = Point(lon, lat)
+        # The nearest point is searched in the lon/lat plane, where the far
+        # side of the 180th meridian is 360 degrees away: from Scott Island
+        # (-179.9) the Antarctic coast at 170 E is unreachable, and the search
+        # settles on the Ross Ice Shelf 1,100 km further. Searching from the
+        # point's copy across the seam too finds it; both are measured
+        # geodesically from the real point.
+        wrapped = Point(lon + 360 if lon < 0 else lon - 360, lat)
         distance = None
         for geom in geoms:
             if geom.contains(point):
                 distance = 0.0
                 break
-            nearest, _ = nearest_points(geom, point)
-            _, _, metres = self.geod.inv(lon, lat, nearest.x, nearest.y)
-            if distance is None or metres < distance:
-                distance = metres
+            for origin in (point, wrapped):
+                nearest, _ = nearest_points(geom, origin)
+                _, _, metres = self.geod.inv(lon, lat, nearest.x, nearest.y)
+                if distance is None or metres < distance:
+                    distance = metres
         self._cache[memo_key] = distance
         return distance

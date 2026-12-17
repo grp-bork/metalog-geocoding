@@ -10,6 +10,10 @@ versions are not comparable there.
 - `Bouvet Island` is a territory of Norway, as Svalbard is: Natural Earth folds it into
   the Norway unit, so a sample claiming it was `unknown_place`. It is now checked
   against the island's own admin-1 polygon.
+- The distance to the claimed country now reaches across the 180th meridian. A
+  point near it was measured to the nearest coast on its own side only (Scott
+  Island to Antarctica: 1,722 km instead of ~600 km). This can turn a
+  `claim_too_far` near the antimeridian into `ok`.
 
 ### Other
 
