@@ -61,7 +61,7 @@ no unit for (a misspelling, an island, any sea name). For a land claim that is
 problem, and the verdict must not depend on which side of the coastline the point
 falls.
 
-Territories that Natural Earth folds into a larger unit (Svalbard into Norway,
+Territories that Natural Earth folds into a larger unit (Svalbard and Bouvet Island into Norway,
 French Guiana into France, Christmas and Cocos Islands into one Indian Ocean
 Territories unit) are listed in `containment.py`. The names are compatible, but
 the claim is measured against the territory's own admin-1 polygon, so a Svalbard

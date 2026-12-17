@@ -5,6 +5,12 @@ versions are not comparable there.
 
 ## Unreleased
 
+### Grading
+
+- `Bouvet Island` is a territory of Norway, as Svalbard is: Natural Earth folds it into
+  the Norway unit, so a sample claiming it was `unknown_place`. It is now checked
+  against the island's own admin-1 polygon.
+
 ### Other
 
 - New endpoint `POST /place-distance`: the distance from each of several coordinates

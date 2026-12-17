@@ -303,6 +303,14 @@ def test_a_territory_is_checked_against_its_own_polygon(checker):
     assert check(checker, 4.9, -52.3, "French Guiana").code == CODE_OK
 
 
+def test_bouvet_island_is_a_territory_of_norway(checker):
+    """Natural Earth folds Bouvet Island into Norway (Lebre_2023 soil samples);
+    a Bouvet claim on the mainland is still a wrong coordinate."""
+    assert check(checker, -54.446, 3.404, "Bouvet Island").code == CODE_OK
+    assert check(checker, -54.446, 3.403, "Bouvet Island").code == CODE_OK
+    assert check(checker, 60.0, 10.0, "Bouvet Island").code == CODE_DIFFERENT_LOCATION
+
+
 def test_the_two_indian_ocean_territories_are_told_apart(checker):
     """One Natural Earth unit covers both islands, ~1,000 km apart."""
     assert check(checker, -12.18, 96.83, "Christmas Island").code == CODE_CLAIM_TOO_FAR

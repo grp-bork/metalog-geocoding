@@ -43,6 +43,9 @@ class Territory(NamedTuple):
 CONTAINED_IN = {
     # Natural Earth folds Svalbard into Norway; there is no SJM unit.
     "Svalbard": Territory("Norway", "NOR-901"),
+    # Likewise Bouvet Island (a dependency in the South Atlantic); its admin-1
+    # code really is "BVT+00?" in Natural Earth 10m.
+    "Bouvet Island": Territory("Norway", "BVT+00?"),
     # Tokelau resolves via a ~1 km fallback to New Zealand's nearest polygon.
     "Tokelau": Territory("New Zealand", "NZL-5472"),
     # Natural Earth carries one "Indian Ocean Territories" unit covering both
